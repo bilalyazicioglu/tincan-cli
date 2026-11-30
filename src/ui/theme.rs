@@ -358,8 +358,17 @@ impl Theme {
             .add_modifier(Modifier::BOLD)
     }
 
-    /// A section name, set as a filled tab. The loudest thing in the rail, because
-    /// naming what you are looking at is the first job.
+    /// Section names stay on their own ground. Focus changes their lettering,
+    /// leaving filled badges to the brand and the changing connection state.
+    pub fn section_heading(&self, focused: bool) -> Style {
+        if focused {
+            self.accent().add_modifier(Modifier::BOLD)
+        } else {
+            self.dim()
+        }
+    }
+
+    /// A subdued filled badge.
     pub fn chip(&self) -> Style {
         if self.mono {
             Style::default().add_modifier(Modifier::REVERSED)
@@ -371,7 +380,7 @@ impl Theme {
         }
     }
 
-    /// A chip for the section you are working in.
+    /// The brand's filled badge.
     pub fn chip_on(&self) -> Style {
         if self.mono {
             Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)

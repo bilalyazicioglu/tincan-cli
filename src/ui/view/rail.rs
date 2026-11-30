@@ -1,7 +1,7 @@
 //! The rail: the channels, who is on the line, and what hardware is open.
 //!
 //! It sits on its own ground, one step lifted from the surface, and each section is
-//! named by a filled chip. Between the ground and the chips there is nothing left for
+//! named by quiet lettering. Between the ground and the labels there is nothing left for
 //! a border to do.
 
 use ratatui::Frame;
@@ -16,7 +16,7 @@ use crate::ui::theme::Theme;
 
 /// The rail only names the audio hardware when there is room to spare for it.
 const AUDIO_NEEDS: u16 = 14;
-/// A chip row plus the blank line under the section.
+/// A heading row plus the blank line under the section.
 const CHROME_ROWS: u16 = 2;
 /// How much of a name the rail can hold before it has to cut it.
 pub(super) const NAME_ROOM: usize = 12;
@@ -104,7 +104,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     // Lit while the cursor is on somebody, the same way the settings screen lights the
     // section its keys are pointed at.
     let holding = app.selected_peer.is_some();
-    // And until you have used it, the chip names its own key, the way AUDIO carries F6.
+    // And until you have used it, the heading names its own key, the way AUDIO carries F6.
     // Once you are in the list the footer is saying more than this could, so the hint
     // gets out of the way rather than repeating itself — as it does on the settings
     // screen, where the arrows belong to the dials and naming them here would point at
@@ -143,7 +143,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     }
 }
 
-/// A named section: the chip, then its rows, then whatever space is left.
+/// A named section: the heading, then its rows, then whatever space is left.
 fn section(
     frame: &mut Frame,
     area: Rect,
@@ -155,11 +155,7 @@ fn section(
     if area.height == 0 {
         return;
     }
-    let style = if focused {
-        theme.chip_on()
-    } else {
-        theme.chip()
-    };
+    let style = theme.section_heading(focused);
     let mut lines = vec![TextLine::from(vec![
         Span::raw(" "),
         Span::styled(format!(" {label} "), style),

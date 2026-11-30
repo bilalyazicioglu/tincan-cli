@@ -1,7 +1,7 @@
 //! Choosing a microphone and a speaker, and hearing yourself before you trust them.
 //!
-//! Same language as the rest of the screen: chips name the sections, the section you
-//! are working in wears the lit chip, and nothing is boxed.
+//! Quiet headings name the sections; the one you are working in uses brighter,
+//! bold lettering. Filled badges belong to the brand and connection state.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -82,10 +82,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let [sep_area, banner, input, output, test, typing, _rest] = sections(area, app);
 
     if sep_area.height > 0 && sep_area.width > 0 {
-        let (title_chip_style, bar_style) = if app.is_transitioning() {
-            (theme.chip_on(), theme.accent())
+        let (title_style, bar_style) = if app.is_transitioning() {
+            (theme.section_heading(true), theme.accent())
         } else {
-            (theme.chip(), theme.dim())
+            (theme.section_heading(false), theme.dim())
         };
         let bar_char = if theme.ascii { '-' } else { '─' };
         let title = " AUDIO SETTINGS ";
@@ -97,14 +97,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             let right_bar: String = std::iter::repeat_n(bar_char, right_len).collect();
             let line = TextLine::from(vec![
                 Span::styled(left_bar, bar_style),
-                Span::styled(title, title_chip_style),
+                Span::styled(title, title_style),
                 Span::styled(right_bar, bar_style),
             ]);
             frame.render_widget(Paragraph::new(line), sep_area);
         } else {
             let line = TextLine::from(vec![Span::styled(
                 clip(title.trim(), total_width, theme),
-                title_chip_style,
+                title_style,
             )]);
             frame.render_widget(Paragraph::new(line), sep_area);
         }
@@ -238,11 +238,7 @@ fn section(
     if area.height == 0 {
         return;
     }
-    let style = if focused {
-        theme.chip_on()
-    } else {
-        theme.chip()
-    };
+    let style = theme.section_heading(focused);
     let mut lines = vec![TextLine::from(vec![
         Span::raw(" "),
         Span::styled(format!(" {label} "), style),

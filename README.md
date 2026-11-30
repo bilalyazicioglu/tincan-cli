@@ -47,6 +47,10 @@ The palette is metal: a brown tin ground, brass for the string and the invite co
 and the two greens copper actually turns — bright patina for what is live, deeper
 verdigris for a link that is holding.
 
+Filled badges mark the TINCAN name and the changing connection state. Section
+headings stay quiet; the focused section uses brighter, bold lettering. This
+keeps a change to RELAY or CHOPPY visible without changing the palette.
+
 The line down the middle is the connection. It runs taut when everyone is reached
 directly, sags into a dashed line when someone is coming through a relay, and frays
 when audio starts dropping. While anyone is talking a pulse travels down it, at the
