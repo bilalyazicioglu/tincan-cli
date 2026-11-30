@@ -58,10 +58,14 @@ enum Sub {
         /// Comma-separated list of channels.
         #[arg(long, default_value = DEFAULT_CHANNELS)]
         channels: String,
-        /// Open the room on a relay you run, and nothing of n0's: friends join with
+        /// Override the relay in config.toml. Open the room on a relay you run,
+        /// and nothing of n0's: friends join with
         /// `tincan join <relay>`, or `tincan join <room>@<relay>` for a named room.
-        #[arg(long, value_name = "HOST")]
+        #[arg(long, value_name = "HOST", conflicts_with = "no_relay")]
         relay: Option<String>,
+        /// Use n0 for this session instead of the relay saved in config.toml.
+        #[arg(long)]
+        no_relay: bool,
         #[command(flatten)]
         audio: AudioArgs,
     },
@@ -214,8 +218,9 @@ async fn run(command: Sub) -> Result<()> {
             password,
             channels,
             relay,
+            no_relay,
             audio,
-        } => host(room, name, password, channels, relay, audio).await,
+        } => host(room, name, password, channels, relay, no_relay, audio).await,
         Sub::Join {
             room,
             name,
@@ -240,10 +245,19 @@ async fn host(
     password: Option<String>,
     channels: String,
     relay: Option<String>,
+    no_relay: bool,
     audio: AudioArgs,
 ) -> Result<()> {
     tincan::logo::print_banner();
-    let relay = relay.as_deref().map(invite::parse_relay).transpose()?;
+    let config = Config::try_load()?;
+    let from_config = !no_relay && relay.is_none() && config.relay.is_some();
+    let relay = config.host_relay(relay.as_deref(), no_relay)?;
+    if from_config {
+        println!(
+            "{}",
+            tincan::logo::heading("  relay from config.toml; --no-relay uses n0 for this session.")
+        );
+    }
     // A room on your own relay has no invite code to fall back on: whatever it is called,
     // the name and passphrase are how it is found.
     let room_name = match (&relay, room_name) {
@@ -287,7 +301,11 @@ async fn host(
         channels,
     )?;
 
-    println!("{}", tincan::logo::heading("  connecting to the network…"));
+    let connecting = match &relay {
+        Some(relay) => format!("  connecting to relay {relay}…"),
+        None => "  connecting to the network…".into(),
+    };
+    println!("{}", tincan::logo::heading(&connecting));
     let identity = secret.as_ref().map(RoomSecret::identity);
     let endpoint = match &relay {
         Some(relay) => endpoint::bind_on_relay(identity, relay).await?,
@@ -640,6 +658,26 @@ mod tests {
         };
         assert_eq!(room, None);
         assert_eq!(relay.as_deref(), Some("relay.example.com"));
+
+        let cli = Cli::try_parse_from(["tincan", "host", "--no-relay"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Sub::Host {
+                no_relay: true,
+                relay: None,
+                ..
+            }
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "tincan",
+                "host",
+                "--no-relay",
+                "--relay",
+                "relay.example.com"
+            ])
+            .is_err()
+        );
     }
 
     #[test]
@@ -648,6 +686,7 @@ mod tests {
             let cli = Cli::try_parse_from(["tincan", "join", target]).unwrap();
             assert!(matches!(cli.command, Sub::Join { ref room, .. } if room == target));
         }
+        assert!(Cli::try_parse_from(["tincan", "join", "lobby", "--no-relay"]).is_err());
     }
 
     #[test]

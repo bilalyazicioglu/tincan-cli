@@ -228,6 +228,20 @@ fallback. Your friends type the relay's address and the passphrase; there is no 
 code. Give the room a name (`tincan host lobby --relay relay.example.com`) when more than
 one room shares a relay, and they join it with `tincan join lobby@relay.example.com`.
 
+To use that relay whenever you host, set it in `~/.config/tincan/config.toml`
+(`$XDG_CONFIG_HOME/tincan/config.toml`, or `%APPDATA%\tincan\config.toml` on Windows):
+
+```toml
+relay = "relay.example.com"
+```
+
+An explicit `--relay other.example.com` wins over the saved value. Use
+`tincan host --no-relay` to use n0 for one session without changing the file;
+`--relay` and `--no-relay` cannot be combined. Hosting reports the saved relay
+and the address it connects to. An unreadable config or invalid selected relay
+stops hosting rather than silently using n0. Joining always follows the invite
+you type, regardless of the saved relay.
+
 Running the relay is one program:
 
 ```bash
@@ -288,6 +302,7 @@ tincan completions fish > ~/.config/fish/completions/tincan.fish # fish
 | `--password`, `-p` | Passphrase. Generated for a named room when left out           |
 | `--channels`       | Comma-separated channel list (default: `general,gaming,music`) |
 | `--relay`          | `host`: open the room on a relay you run instead of n0's       |
+| `--no-relay`       | `host`: use n0 for this session, overriding the saved relay    |
 | `--no-voice`       | Skip audio entirely; text chat only                            |
 | `--input`          | Microphone to use (a distinctive part of the name is enough)   |
 | `--output`         | Speaker to use                                                 |
@@ -427,9 +442,8 @@ such rooms would stop working.
 A room opened with `--relay` needs none of them. Everyone in it is on the one relay you
 named, so its address is all anyone needs: there is nothing to publish and nothing to look
 up, and the only server involved is yours. Peers still try for a direct path between
-them once they meet there. The relay is given on the command line each time for now;
-remembering it in the config is [#179](https://github.com/bilalyazicioglu/tincan-cli/issues/179),
-and rooms on a local network with no internet at all are
+them once they meet there. The relay can be saved in `config.toml`; rooms on a local
+network with no internet at all are
 [#176](https://github.com/bilalyazicioglu/tincan-cli/issues/176).
 
 ### What the microphone sends
