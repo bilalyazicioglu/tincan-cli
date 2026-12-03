@@ -3,7 +3,8 @@
 //! The screen is three bands — a header, the body, a footer — and the body is a rail
 //! of panels, the string, and whatever is being said. Nothing here is boxed: the rail
 //! is told apart from the talk by its ground and by the string between them, and each
-//! section of the rail is named by a filled chip rather than a border title.
+//! section of the rail has a quiet heading. Filled badges mark only the brand
+//! and the live connection state.
 //!
 //! Colour and glyph decisions all live in `theme`; this module only arranges.
 
@@ -166,12 +167,10 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, compact:
     }
     match app.view_mode {
         ViewMode::Settings => {
-            let chip_style = if app.is_transitioning() {
-                theme.chip_on()
-            } else {
-                theme.chip()
-            };
-            left.push(Span::styled(" SETTINGS ", chip_style));
+            left.push(Span::styled(
+                " SETTINGS ",
+                theme.section_heading(app.is_transitioning()),
+            ));
         }
         ViewMode::Chat => {
             if !app.channels.is_empty() {
@@ -1122,7 +1121,9 @@ mod pictures {
     /// columns hold whatever monospace face the reader's browser happens to pick — the
     /// thing a pasted block of terminal text cannot promise.
     fn svg(app: &App, cols: u16, rows: u16) -> String {
-        flat_svg(app, cols, rows, &Theme::from_env(), 8.0)
+        // Committed pictures must not inherit the generator's terminal palette.
+        // The SVG exporter reads RGB colours, so indexed colours lose the badges.
+        flat_svg(app, cols, rows, &Theme::dark_true(), 8.0)
     }
 
     /// The same drawing with the theme and corner radius chosen by the caller. The
