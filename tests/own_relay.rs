@@ -7,10 +7,11 @@ use anyhow::{Result, bail};
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, RelayUrl};
 use tincan::auth::{Admission, RoomSecret};
+use tincan::config::Config;
 use tincan::net::control::{Client, Coordinator};
 use tincan::net::endpoint::{bind_on_relay, relay_builder, to_endpoint_id, to_peer_id};
 use tincan::net::voice::{VoiceMesh, spawn_accept};
-use tincan::net::{Event, Session};
+use tincan::net::{Command, Event, Session};
 use tincan::proto::ChannelId;
 use tincan::room::Room;
 use tokio::sync::mpsc;
@@ -42,18 +43,24 @@ async fn wait_for_roster(session: &mut Session, count: usize) -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_named_room_on_a_relay_is_joined_by_id_alone() -> Result<()> {
+async fn a_configured_relay_hosts_a_room_that_guests_can_join_and_chat_in() -> Result<()> {
     let (_map, relay, _server) = iroh::test_utils::run_relay_server().await?;
     let secret = RoomSecret::derive("lobby", "pass")?;
 
-    let host_ep = on_relay(Some(secret.identity()), &relay).await?;
+    let config: Config = toml::from_str(&format!("relay = {:?}\n", relay.as_str()))?;
+    let chosen = config.host_relay(None, false)?.expect("configured relay");
+    let host_ep = on_relay(Some(secret.identity()), &chosen).await?;
+    assert_eq!(
+        host_ep.addr().relay_urls().cloned().collect::<Vec<_>>(),
+        vec![relay.clone()]
+    );
     let admission = Admission::room(&secret, "pass")?;
     let room = Room::new("lobby", vec!["general".into()])?;
     let mut host = Coordinator::spawn(host_ep, room, admission, "alice", None).await?;
 
     let guest_ep = on_relay(None, &relay).await?;
     let joiner = RoomSecret::derive("lobby", "pass")?;
-    let _guest = Client::connect(
+    let guest = Client::connect(
         guest_ep,
         to_endpoint_id(&joiner.coordinator())?,
         joiner.key(),
@@ -62,7 +69,25 @@ async fn a_named_room_on_a_relay_is_joined_by_id_alone() -> Result<()> {
     )
     .await?;
 
-    wait_for_roster(&mut host, 2).await
+    wait_for_roster(&mut host, 2).await?;
+    guest
+        .commands
+        .send(Command::Chat {
+            channel: ChannelId(0),
+            text: "through the configured relay".into(),
+        })
+        .await?;
+    tokio::time::timeout(PATIENCE, async {
+        while let Some(event) = host.events.recv().await {
+            if let Event::Chat(line) = event {
+                assert_eq!(line.text, "through the configured relay");
+                assert_eq!(line.from, guest.me);
+                return Ok(());
+            }
+        }
+        bail!("host closed before the message arrived")
+    })
+    .await?
 }
 
 #[tokio::test]

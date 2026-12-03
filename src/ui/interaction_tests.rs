@@ -68,6 +68,84 @@ fn position(text: &str, label: &str) -> (u16, u16) {
         .unwrap_or_else(|| panic!("missing {label}:\n{text}"))
 }
 
+#[test]
+fn connection_badges_stand_out_while_section_focus_stays_readable() {
+    use ratatui::style::Modifier;
+
+    for theme in [Theme::from_env(), Theme::dark_true(), Theme::austere()] {
+        for width in [70, 84] {
+            for state in ["ALONE", "DIRECT", "RELAY", "CHOPPY", "TEXT ONLY"] {
+                for mode in [ViewMode::Chat, ViewMode::Settings] {
+                    let mut app = room();
+                    app.view_mode = mode;
+                    app.settings_section = SettingsSection::MicTest;
+                    app.selected_peer = Some(PeerId([2; 32]));
+                    app.voice_available = state != "TEXT ONLY";
+                    if state == "RELAY" {
+                        app.link.relayed = 1;
+                    } else if matches!(state, "DIRECT" | "CHOPPY") {
+                        app.link.direct = 1;
+                    }
+                    if state == "CHOPPY" {
+                        app.note_dropouts(1);
+                    }
+                    let mut terminal = Terminal::new(TestBackend::new(width, 28)).unwrap();
+                    terminal
+                        .draw(|frame| view::draw(frame, &app, &theme))
+                        .unwrap();
+                    let buffer = terminal.backend().buffer();
+                    let text = (0..28)
+                        .map(|y| {
+                            (0..width)
+                                .map(|x| buffer[(x, y)].symbol())
+                                .collect::<String>()
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+
+                    for label in ["TINCAN", state] {
+                        let (x, y) = position(&text, label);
+                        let cell = &buffer[(x, y)];
+                        assert!(
+                            cell.modifier.contains(Modifier::REVERSED)
+                                || cell.bg != buffer[(0, 0)].bg,
+                            "{label} must remain a badge"
+                        );
+                    }
+                    for label in [
+                        "CHANNELS",
+                        "ON THE LINE",
+                        "AUDIO",
+                        "MICROPHONE",
+                        "SPEAKER",
+                        "INPUT",
+                        "TYPING",
+                        "SETTINGS",
+                    ] {
+                        if !text.contains(label) {
+                            continue;
+                        }
+                        let (x, y) = position(&text, label);
+                        let background = buffer[(x.saturating_sub(2), y)].bg;
+                        for dx in 0..label.len() as u16 {
+                            let cell = &buffer[(x + dx, y)];
+                            assert_eq!(cell.bg, background, "{label} must stay on its ground");
+                            assert!(!cell.modifier.contains(Modifier::REVERSED), "{label}");
+                        }
+                    }
+                    if mode == ViewMode::Settings {
+                        let at = position(&text, "INPUT");
+                        assert!(
+                            buffer[at].modifier.contains(Modifier::BOLD),
+                            "keyboard focus must survive quieter headings"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn clicking_and_keyboard_navigation_have_the_same_channel_and_person_results() {
     let mut mouse = room();
