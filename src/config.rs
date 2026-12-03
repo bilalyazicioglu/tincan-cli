@@ -28,6 +28,8 @@ pub const DEFAULT_HISTORY_LIMIT: usize = 5000;
 /// Not `Eq`: the gate is a float. `PartialEq` is all the comparisons here need.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
+    /// Relay used when hosting unless --relay or --no-relay overrides it.
+    pub relay: Option<String>,
     /// Preferred microphone name (partial matching supported).
     pub input_device: Option<String>,
     /// Preferred speaker / headphone name (partial matching supported).
@@ -66,6 +68,7 @@ fn enabled() -> bool {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            relay: None,
             input_device: None,
             output_device: None,
             input_gates: HashMap::new(),
@@ -78,6 +81,30 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Resolve only the host's routing preference. Joining always uses its invite.
+    pub fn host_relay(
+        &self,
+        command_line: Option<&str>,
+        no_relay: bool,
+    ) -> Result<Option<iroh::RelayUrl>> {
+        anyhow::ensure!(
+            !(no_relay && command_line.is_some()),
+            "--relay and --no-relay cannot be used together"
+        );
+        if no_relay {
+            return Ok(None);
+        }
+        let (address, source) = match command_line {
+            Some(address) => (Some(address), "--relay"),
+            None => (self.relay.as_deref(), "relay in config.toml"),
+        };
+        address
+            .map(|address| {
+                crate::invite::parse_relay(address).with_context(|| format!("invalid {source}"))
+            })
+            .transpose()
+    }
+
     /// The gate for a microphone, or the default for one never adjusted.
     pub fn gate_for(&self, device: Option<&str>) -> f32 {
         device
@@ -146,19 +173,28 @@ impl Config {
     /// Loads the configuration from the standard path.
     /// Returns default settings if the file does not exist or fails to parse.
     pub fn load() -> Self {
+        Self::try_load().unwrap_or_default()
+    }
+
+    /// Hosting must not silently use n0 when a saved routing preference is unreadable.
+    pub fn try_load() -> Result<Self> {
         match Self::default_path() {
-            Some(path) => Self::load_from(&path).unwrap_or_default(),
-            None => Self::default(),
+            Some(path) => Self::load_from(&path),
+            None => Ok(Self::default()),
         }
     }
 
     /// Loads configuration from an explicit file path.
     pub fn load_from(path: &Path) -> Result<Self> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let content = fs::read_to_string(path)
-            .with_context(|| format!("could not read config file: {}", path.display()))?;
+        let content = match fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            result => {
+                result.with_context(|| format!("could not read config file: {}", path.display()))?
+            }
+        };
         let config: Config = toml::from_str(&content)
             .with_context(|| format!("invalid config format in: {}", path.display()))?;
         Ok(config)
@@ -187,6 +223,52 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_routing_uses_the_saved_relay_unless_explicitly_overridden() {
+        let config: Config = toml::from_str("relay = 'saved.example.com'\n").unwrap();
+        for (command_line, no_relay, expected) in [
+            (None, false, Some("https://saved.example.com/")),
+            (
+                Some("other.example.com"),
+                false,
+                Some("https://other.example.com/"),
+            ),
+            (
+                Some("http://localhost:3340"),
+                false,
+                Some("http://localhost:3340/"),
+            ),
+            (None, true, None),
+        ] {
+            let route = config.host_relay(command_line, no_relay).unwrap();
+            assert_eq!(route.as_ref().map(|url| url.as_str()), expected);
+            assert_eq!(config.relay.as_deref(), Some("saved.example.com"));
+        }
+        assert!(Config::default().host_relay(None, false).unwrap().is_none());
+        assert!(config.host_relay(Some("other.example.com"), true).is_err());
+    }
+
+    #[test]
+    fn bad_saved_relays_fail_without_falling_back_and_can_be_overridden() {
+        for address in ["", "not a relay", "ftp://example.com"] {
+            let config = Config {
+                relay: Some(address.into()),
+                ..Config::default()
+            };
+            let error = config.host_relay(None, false).unwrap_err();
+            assert!(format!("{error:#}").contains("relay in config.toml"));
+            assert!(config.host_relay(None, true).unwrap().is_none());
+            assert_eq!(
+                config
+                    .host_relay(Some("working.example.com"), false)
+                    .unwrap()
+                    .unwrap()
+                    .as_str(),
+                "https://working.example.com/"
+            );
+        }
+    }
 
     /// Looks up `key` in a fixed list, standing in for the process environment.
     fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + use<'a> {
@@ -362,6 +444,7 @@ mod tests {
         let path = temp_dir.join("test_config.toml");
 
         let original = Config {
+            relay: Some("relay.example.com".into()),
             input_device: Some("MacBook Pro Microphone".into()),
             output_device: Some("External Headphones".into()),
             input_gates: HashMap::from([("MacBook Pro Microphone".to_string(), 0.31)]),
