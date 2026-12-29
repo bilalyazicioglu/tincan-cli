@@ -55,10 +55,10 @@ The room state is managed by the `Room` struct (`src/room.rs`).
 Voice mesh bandwidth scales with active voice participants $N$:
 $$\text{Total Peer Upload} = (N - 1) \times \text{Opus Bitrate}$$
 
-For standard 48 kHz mono speech at 24 kbps with 20ms frames:
-- **2 Peers**: 24 kbps upload / 24 kbps download
-- **4 Peers**: 72 kbps upload / 72 kbps download
-- **6 Peers**: 120 kbps upload / 120 kbps download
+For standard 48 kHz mono speech at 32 kbps with 20ms frames:
+- **2 Peers**: 32 kbps upload / 32 kbps download
+- **4 Peers**: 96 kbps upload / 96 kbps download
+- **6 Peers**: 160 kbps upload / 160 kbps download
 
 For 2–8 participants, full mesh P2P delivers sub-50ms latency without server hosting costs.
 

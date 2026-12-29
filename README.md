@@ -301,7 +301,7 @@ tincan completions fish > ~/.config/fish/completions/tincan.fish # fish
 
 | Option             | Description                                                    |
 | ------------------ | -------------------------------------------------------------- |
-| `--name`, `-n`     | Your nickname in the room (default: your system username)      |
+| `--name`, `-n`     | Your nickname in the room, remembered for next time (default: your system username) |
 | `ROOM`             | `host`: room name (optional). `join`: room name, invite code or relay address |
 | `--password`, `-p` | Passphrase. Generated for a named room when left out           |
 | `--channels`       | Comma-separated channel list (default: `general,gaming,music`) |
@@ -348,6 +348,8 @@ settings, click a device to apply it, a section heading to focus it, or a contro
 toggle noise suppression, microphone testing, live monitoring or key clicks. Click
 the level meter to set the microphone threshold; the arrow controls adjust the
 threshold and key-click volume by a step. The wheel and keyboard remain available.
+Moving the mouse over the terminal also keeps you from being marked away after five
+minutes, and brings you back if you were. It does not undo `/afk`.
 For terminal text selection while mouse capture is active, use your terminal's
 selection modifier (often Shift or Option; this depends on the terminal).
 

@@ -127,6 +127,11 @@ const QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
 /// Inactivity time before marking a user away from keyboard automatically.
 const AFK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// How often mouse movement is reported at most. A terminal sends an event for every
+/// cell crossed and each one would redraw the screen; against a five-minute timer,
+/// once a second says the same thing.
+const MOTION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Decides what the interface says about your own microphone and ears.
 ///
 /// The keys only send a command — the state that matters comes back from the
@@ -310,6 +315,7 @@ pub async fn run(mut session: Session, voice: Option<VoiceControl>, ptt_mode: bo
                 _ = quality_tick.tick() => {
                     if !app.afk && app.last_activity.elapsed() >= AFK_TIMEOUT {
                         app.afk = true;
+                        app.afk_from_idle = true;
                         if let Some(me) = app.peers.iter_mut().find(|p| p.id == app.me) {
                             me.afk = true;
                         }
@@ -374,6 +380,7 @@ pub async fn run(mut session: Session, voice: Option<VoiceControl>, ptt_mode: bo
                             app.touch_activity();
                         }
                     }
+                    Some(UiEvent::Motion) => note_motion(&mut app, &session.commands).await,
                     Some(UiEvent::Resize) => {}, // Redraw before reading further input.
                     Some(UiEvent::Key(key)) => {
                         let was_afk = app.afk;
@@ -465,6 +472,8 @@ pub async fn run(mut session: Session, voice: Option<VoiceControl>, ptt_mode: bo
 
 /// Events delivered to the main interface loop.
 enum UiEvent {
+    /// The mouse moved. Where to does not matter, only that someone moved it.
+    Motion,
     Key(KeyEvent),
     ScrollUp,
     ScrollDown,
@@ -595,6 +604,42 @@ fn mouse_event(mouse: MouseEvent, drawn: &view::ClickMap) -> Option<UiEvent> {
     }
 }
 
+/// Lets one movement through per `MOTION_INTERVAL` and drops the rest.
+#[derive(Default)]
+struct MotionThrottle {
+    last: Option<std::time::Instant>,
+}
+
+impl MotionThrottle {
+    fn admits(&mut self, kind: MouseEventKind, now: std::time::Instant) -> bool {
+        if !matches!(kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) {
+            return false;
+        }
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last) < MOTION_INTERVAL)
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
+/// Mouse movement shows someone is there, so it restarts the idle timer and undoes what
+/// that timer did. It does not undo `/afk`: a mouse knocked on the way out is not a return.
+async fn note_motion(app: &mut App, commands: &mpsc::Sender<Command>) {
+    app.touch_activity();
+    if app.afk && app.afk_from_idle {
+        app.afk = false;
+        let own_id = app.me;
+        if let Some(me) = app.peers.iter_mut().find(|p| p.id == own_id) {
+            me.afk = false;
+        }
+        let _ = commands.send(Command::SetAfk(false)).await;
+    }
+}
+
 /// RAII guard ensuring terminal mouse capture is released when exiting or on panic.
 struct MouseCaptureGuard;
 
@@ -608,6 +653,7 @@ impl Drop for MouseCaptureGuard {
 fn spawn_event_reader(clicks: watch::Receiver<view::ClickMap>) -> mpsc::Receiver<UiEvent> {
     let (tx, rx) = mpsc::channel(64);
     std::thread::spawn(move || {
+        let mut motion = MotionThrottle::default();
         loop {
             match crossterm::event::read() {
                 Ok(TermEvent::Key(key)) if key.kind == KeyEventKind::Press => {
@@ -616,6 +662,11 @@ fn spawn_event_reader(clicks: watch::Receiver<view::ClickMap>) -> mpsc::Receiver
                     }
                 }
                 Ok(TermEvent::Mouse(mouse)) => {
+                    if motion.admits(mouse.kind, std::time::Instant::now()) {
+                        // Never worth waiting for: a full queue is activity enough.
+                        let _ = tx.try_send(UiEvent::Motion);
+                        continue;
+                    }
                     let Some(ev) = mouse_event(mouse, &clicks.borrow()) else {
                         continue;
                     };
@@ -948,6 +999,7 @@ async fn handle_key(
                 if trimmed == "/afk" {
                     let new_afk = !app.afk;
                     app.afk = new_afk;
+                    app.afk_from_idle = false;
                     if let Some(me) = app.peers.iter_mut().find(|p| p.id == app.me) {
                         me.afk = new_afk;
                     }
@@ -1992,6 +2044,46 @@ mod tests {
         handle_key(&mut app, enter, &cmd_tx, None).await.unwrap();
         assert!(!app.afk);
         assert_eq!(cmd_rx.recv().await, Some(Command::SetAfk(false)));
+    }
+
+    #[tokio::test]
+    async fn moving_the_mouse_undoes_the_idle_timer_but_not_the_afk_command() {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let mut app = test_chat_app(20);
+        let long_ago = std::time::Instant::now() - std::time::Duration::from_secs(2);
+
+        app.last_activity = long_ago;
+        note_motion(&mut app, &cmd_tx).await;
+        assert!(app.last_activity > long_ago, "movement restarts the timer");
+        assert!(cmd_rx.try_recv().is_err(), "and says nothing to the room");
+
+        app.afk = true;
+        app.afk_from_idle = true;
+        note_motion(&mut app, &cmd_tx).await;
+        assert!(!app.afk);
+        assert_eq!(cmd_rx.try_recv(), Ok(Command::SetAfk(false)));
+
+        // `afk_from_idle` is still set from before; typing /afk has to clear it.
+        app.input = "/afk".into();
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        handle_key(&mut app, enter, &cmd_tx, None).await.unwrap();
+        assert_eq!(cmd_rx.try_recv(), Ok(Command::SetAfk(true)));
+        note_motion(&mut app, &cmd_tx).await;
+        assert!(app.afk, "asked for, so a nudged mouse does not end it");
+        assert!(cmd_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn mouse_movement_is_reported_at_most_once_an_interval() {
+        let mut motion = MotionThrottle::default();
+        let start = std::time::Instant::now();
+        assert!(!motion.admits(MouseEventKind::ScrollUp, start));
+        assert!(motion.admits(MouseEventKind::Moved, start));
+        assert!(!motion.admits(MouseEventKind::Moved, start + MOTION_INTERVAL / 2));
+        assert!(motion.admits(
+            MouseEventKind::Drag(MouseButton::Left),
+            start + MOTION_INTERVAL
+        ));
     }
 
     #[tokio::test]

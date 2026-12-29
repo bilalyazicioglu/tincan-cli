@@ -150,6 +150,9 @@ pub struct App {
     pub afk: bool,
     /// Last detected user activity.
     pub last_activity: std::time::Instant,
+    /// The idle timer marked us away, rather than `/afk`. Only then is moving the
+    /// mouse enough to come back.
+    pub afk_from_idle: bool,
     /// Whether push-to-talk mode is on (`--ptt`).
     pub ptt_mode: bool,
     /// Whether the push-to-talk key is currently active.
@@ -255,6 +258,7 @@ impl App {
             deafened: false,
             afk: false,
             last_activity: std::time::Instant::now(),
+            afk_from_idle: false,
             ptt_mode: false,
             ptt_active: false,
             input: String::new(),
