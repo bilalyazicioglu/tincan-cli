@@ -28,6 +28,8 @@ pub const DEFAULT_HISTORY_LIMIT: usize = 5000;
 /// Not `Eq`: the gate is a float. `PartialEq` is all the comparisons here need.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
+    /// The nickname last given with --name, used when the flag is left out.
+    pub name: Option<String>,
     /// Relay used when hosting unless --relay or --no-relay overrides it.
     pub relay: Option<String>,
     /// Preferred microphone name (partial matching supported).
@@ -68,6 +70,7 @@ fn enabled() -> bool {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            name: None,
             relay: None,
             input_device: None,
             output_device: None,
@@ -103,6 +106,28 @@ impl Config {
                 crate::invite::parse_relay(address).with_context(|| format!("invalid {source}"))
             })
             .transpose()
+    }
+
+    /// The nickname to appear under: the one asked for, then the remembered one, then
+    /// the system username. A blank remembered name counts as none, since a room would
+    /// turn it away and the user never typed it.
+    pub fn nickname(&self, explicit: Option<&str>, system: Option<String>) -> String {
+        explicit
+            .or(self.name.as_deref().filter(|name| !name.trim().is_empty()))
+            .map(str::to_string)
+            .or(system)
+            .unwrap_or_else(|| "guest".to_string())
+    }
+
+    /// Remembers a nickname. Returns whether anything changed and needs saving; a blank
+    /// name is never remembered.
+    pub fn remember_name(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || self.name.as_deref() == Some(name) {
+            return false;
+        }
+        self.name = Some(name.to_string());
+        true
     }
 
     /// The gate for a microphone, or the default for one never adjusted.
@@ -334,6 +359,37 @@ mod tests {
     }
 
     #[test]
+    fn the_nickname_comes_from_the_flag_then_the_config_then_the_system() {
+        let saved = Config {
+            name: Some("alice".into()),
+            ..Config::default()
+        };
+        let system = || Some("login".to_string());
+        assert_eq!(saved.nickname(Some("bob"), system()), "bob");
+        assert_eq!(saved.nickname(None, system()), "alice");
+        assert_eq!(Config::default().nickname(None, system()), "login");
+        assert_eq!(Config::default().nickname(None, None), "guest");
+
+        let blank = Config {
+            name: Some("  ".into()),
+            ..Config::default()
+        };
+        assert_eq!(blank.nickname(None, system()), "login");
+    }
+
+    #[test]
+    fn a_name_is_remembered_once_and_never_blank() {
+        let mut config = Config::default();
+        assert!(!config.remember_name("  "));
+        assert_eq!(config.name, None);
+
+        assert!(config.remember_name(" alice "));
+        assert_eq!(config.name.as_deref(), Some("alice"));
+        assert!(!config.remember_name("alice"), "nothing new to write");
+        assert!(config.remember_name("bob"), "the latest name wins");
+    }
+
+    #[test]
     fn default_config_is_empty() {
         let config = Config::default();
         assert_eq!(config.input_device, None);
@@ -444,6 +500,7 @@ mod tests {
         let path = temp_dir.join("test_config.toml");
 
         let original = Config {
+            name: Some("alice".into()),
             relay: Some("relay.example.com".into()),
             input_device: Some("MacBook Pro Microphone".into()),
             output_device: Some("External Headphones".into()),

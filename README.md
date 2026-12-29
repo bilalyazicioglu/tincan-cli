@@ -301,7 +301,7 @@ tincan completions fish > ~/.config/fish/completions/tincan.fish # fish
 
 | Option             | Description                                                    |
 | ------------------ | -------------------------------------------------------------- |
-| `--name`, `-n`     | Your nickname in the room (default: your system username)      |
+| `--name`, `-n`     | Your nickname in the room, remembered for next time (default: your system username) |
 | `ROOM`             | `host`: room name (optional). `join`: room name, invite code or relay address |
 | `--password`, `-p` | Passphrase. Generated for a named room when left out           |
 | `--channels`       | Comma-separated channel list (default: `general,gaming,music`) |
