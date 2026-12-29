@@ -67,4 +67,4 @@ To ensure code stability, seamless community contributions, and predictable rele
 A tag builds the GitHub binaries and updates the Homebrew tap. npm and crates.io
 require separate publication. A release is complete only after the registry versions,
 installed binaries and website downloads have been verified. Use the
-[v0.4.1 release checklist](../releases/v0.4.1-checklist.md) for the next release.
+[v0.4.3 release checklist](../releases/v0.4.3-checklist.md) for the next release.
