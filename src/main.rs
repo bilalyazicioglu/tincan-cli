@@ -48,7 +48,7 @@ enum Sub {
         /// Room name. With the passphrase it is the room's address: whoever knows both can
         /// join by typing them. Leave it out to get an invite code instead.
         room: Option<String>,
-        /// The nickname you appear under in the room.
+        /// The nickname you appear under in the room. Remembered for next time.
         #[arg(long, short)]
         name: Option<String>,
         /// Passphrase. With a room name one is generated if you leave this out; without a
@@ -73,7 +73,7 @@ enum Sub {
     Join {
         /// The room name, or the invite code the host shared.
         room: String,
-        /// The nickname you appear under in the room.
+        /// The nickname you appear under in the room. Remembered for next time.
         #[arg(long, short)]
         name: Option<String>,
         /// Passphrase. Joining by room name without it asks for it instead, which keeps
@@ -615,11 +615,20 @@ fn setup_voice(
     }
 }
 
-/// Falls back to the system username when no nickname is given.
+/// The nickname for this session. One given with --name is remembered for the next.
 fn nickname(explicit: Option<String>) -> String {
-    explicit
-        .or_else(|| std::env::var("USER").ok())
-        .unwrap_or_else(|| "guest".to_string())
+    let system = std::env::var("USER").ok();
+    // A config that cannot be read is left as it is: saving over it would throw away
+    // every other setting for the sake of a name.
+    let Ok(mut config) = Config::try_load() else {
+        return Config::default().nickname(explicit.as_deref(), system);
+    };
+    if let Some(name) = &explicit
+        && config.remember_name(name)
+    {
+        let _ = config.save();
+    }
+    config.nickname(explicit.as_deref(), system)
 }
 
 #[cfg(test)]
