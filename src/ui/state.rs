@@ -10,7 +10,7 @@ use crate::audio::MicTest;
 use crate::audio::device::{AudioDeviceInfo, Side};
 use crate::net::Event;
 use crate::net::voice::{LinkStatus, PeerLink};
-use crate::proto::{ChannelId, ChatLine, PeerId, PeerInfo};
+use crate::proto::{ChannelId, ChatLine, MAX_CHAT_CHARS, PeerId, PeerInfo};
 
 /// How long a dropout keeps being reported after the audio recovers.
 const DROPOUT_MEMORY: std::time::Duration = std::time::Duration::from_secs(6);
@@ -1139,9 +1139,18 @@ impl App {
     }
 
     pub fn take_input(&mut self) -> Option<String> {
+        let text = self.input.trim();
+        let len = text.chars().count();
+        if len > MAX_CHAT_CHARS {
+            self.notice(format!(
+                "message too long ({len} characters, limit {MAX_CHAT_CHARS})"
+            ));
+            return None;
+        }
+
         self.completing = None;
         self.dismissed = None;
-        let text = self.input.trim().to_string();
+        let text = text.to_string();
         self.input.clear();
         (!text.is_empty()).then_some(text)
     }
@@ -1847,10 +1856,38 @@ mod tests {
         let mut app = welcomed();
         app.input = "   ".into();
         assert_eq!(app.take_input(), None);
-        assert!(app.input.is_empty(), "invalid input must be cleared too");
+        assert!(app.input.is_empty(), "blank input must be cleared too");
 
         app.input = "  selam  ".into();
         assert_eq!(app.take_input().as_deref(), Some("selam"));
+    }
+
+    #[test]
+    fn overlong_input_is_kept_with_a_notice_showing_the_length_and_limit() {
+        let len = MAX_CHAT_CHARS + 1;
+        for ch in ["a", "é"] {
+            let mut app = welcomed();
+            let input = format!("  {}  ", ch.repeat(len));
+            app.input = input.clone();
+
+            assert!(app.take_input().is_none());
+            assert_eq!(app.input, input);
+            let notice = last_notice(&app);
+            assert!(notice.contains(&len.to_string()), "{notice}");
+            assert!(notice.contains(&MAX_CHAT_CHARS.to_string()), "{notice}");
+        }
+    }
+
+    #[test]
+    fn input_at_the_character_limit_is_trimmed_and_sent() {
+        for ch in ["a", "é"] {
+            let mut app = welcomed();
+            let text = ch.repeat(MAX_CHAT_CHARS);
+            app.input = format!("  {text}  ");
+
+            assert_eq!(app.take_input(), Some(text));
+            assert!(app.input.is_empty());
+        }
     }
 
     #[test]
