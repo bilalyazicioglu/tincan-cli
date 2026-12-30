@@ -19,6 +19,13 @@ jobs:
 
       - run: cargo fmt --all --check
 
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh
+
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -34,7 +41,7 @@ jobs:
 
       - name: Set CFLAGS for Linux
         if: runner.os == 'Linux'
-        run: echo "CFLAGS=-fPIC" >> $GITHUB_ENV
+        run: echo "CFLAGS=-fPIC" >> "$GITHUB_ENV"
 
       - name: Install build dependencies (Linux)
         if: runner.os == 'Linux'
@@ -59,26 +66,31 @@ jobs:
   # The branch ruleset needs one status check whose name never moves. The matrix
   # jobs report as `test (ubuntu-latest)`, `test (macos-15)` and so on, so requiring
   # those directly would break the rule the moment the matrix gains or renames an OS.
-  # This job is that fixed name, and it is nothing but a verdict on the matrix.
+  # Keep this name stable and require all three checks to pass.
   gate:
     name: build/test/ci
     runs-on: ubuntu-latest
-    needs: [fmt, test]
-    # Without `always()` a failed or skipped matrix would skip the gate too, and a
+    needs: [fmt, shellcheck, test]
+    # Without `always()` a failed or skipped job would skip the gate too, and a
     # skipped required check counts as satisfied — the rule would wave through
     # exactly what it exists to stop.
     if: always()
     steps:
-      - name: Require formatting and the test matrix to have passed
+      - name: Require formatting, ShellCheck and the test matrix to pass
         run: |
           fmt='${{ needs.fmt.result }}'
+          shellcheck='${{ needs.shellcheck.result }}'
           test='${{ needs.test.result }}'
           if [ "$fmt" != "success" ]; then
             echo "cargo fmt --check did not pass: $fmt (run cargo fmt and push again)"
+            exit 1
+          fi
+          if [ "$shellcheck" != "success" ]; then
+            echo "shellcheck install.sh did not pass: $shellcheck"
             exit 1
           fi
           if [ "$test" != "success" ]; then
             echo "test matrix did not pass: $test"
             exit 1
           fi
-          echo "formatting and test matrix passed"
+          echo "formatting, ShellCheck and test matrix passed"
