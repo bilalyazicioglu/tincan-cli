@@ -13,6 +13,9 @@
 //! * **Channel filter.** An incoming packet whose channel does not match ours is not
 //!   played. This is what stops audio leaking in from the wrong channel during the
 //!   brief gap between a channel switch and the roster update.
+//! * **Members only.** Anyone who knows an identity can dial it, so a connection alone
+//!   earns nothing: voice goes to, and is played from, the peers the roster puts in our
+//!   channel. Otherwise someone removed from the room could dial back in and listen.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -29,15 +32,23 @@ use super::endpoint::{to_endpoint_id, to_peer_id};
 use crate::audio::Incoming;
 use crate::proto::{self, ChannelId, PeerId, VoiceHeader};
 
+/// Where we are speaking, and with whom.
+#[derive(Default)]
+struct Membership {
+    /// Our own voice channel; written into outgoing headers and used to filter
+    /// incoming ones.
+    channel: Option<ChannelId>,
+    /// Who else the roster puts in it.
+    peers: HashSet<PeerId>,
+}
+
 struct Shared {
     me: PeerId,
     /// Where decoded frames go (the audio engine).
     incoming: mpsc::Sender<Incoming>,
     /// The established voice connections.
     connections: Mutex<HashMap<PeerId, Connection>>,
-    /// Our own voice channel; written into outgoing headers and used to filter
-    /// incoming ones.
-    channel: Mutex<Option<ChannelId>>,
+    membership: Mutex<Membership>,
     /// Outgoing frame counter.
     seq: AtomicU32,
 }
@@ -94,7 +105,7 @@ impl VoiceMesh {
             me,
             incoming,
             connections: Mutex::new(HashMap::new()),
-            channel: Mutex::new(None),
+            membership: Mutex::new(Membership::default()),
             seq: AtomicU32::new(0),
         });
 
@@ -102,7 +113,7 @@ impl VoiceMesh {
         tokio::spawn(async move {
             let mut datagram = vec![0u8; VoiceHeader::SIZE + 1500];
             while let Some(payload) = outgoing.recv().await {
-                let Some(channel) = *sender.channel.lock().await else {
+                let Some(channel) = sender.membership.lock().await.channel else {
                     continue; // Not in a voice channel; there is nowhere to speak.
                 };
 
@@ -117,7 +128,11 @@ impl VoiceMesh {
                 let frame = Bytes::copy_from_slice(&datagram[..total]);
 
                 let connections = sender.connections.lock().await;
+                let membership = sender.membership.lock().await;
                 for (peer, conn) in connections.iter() {
+                    if !membership.peers.contains(peer) {
+                        continue;
+                    }
                     // Datagram loss is normal for audio; failures pass quietly.
                     if let Err(err) = conn.send_datagram(frame.clone()) {
                         debug!("could not send audio to peer {}: {err}", peer.short());
@@ -147,12 +162,15 @@ impl VoiceMesh {
     /// Updates the mesh from the coordinator's roster: connects to the peers in our
     /// channel and closes connections to those who left it.
     pub async fn set_membership(&self, channel: Option<ChannelId>, mut members: Vec<PeerId>) {
-        *self.shared.channel.lock().await = channel;
         members.retain(|peer| *peer != self.shared.me);
         let wanted: HashSet<PeerId> = if channel.is_some() {
             members.into_iter().collect()
         } else {
             HashSet::new()
+        };
+        *self.shared.membership.lock().await = Membership {
+            channel,
+            peers: wanted.clone(),
         };
 
         // Drop everyone who is no longer in the same channel.
@@ -262,9 +280,12 @@ async fn read_loop(shared: Arc<Shared>, conn: Connection, peer: PeerId) {
             continue; // Corrupt packet: drop it, do not tear the connection down.
         };
 
-        // If it is not from our channel, it is not played.
-        if *shared.channel.lock().await != Some(header.channel) {
-            continue;
+        // If it is not from our channel, or from someone in it, it is not played.
+        {
+            let membership = shared.membership.lock().await;
+            if membership.channel != Some(header.channel) || !membership.peers.contains(&peer) {
+                continue;
+            }
         }
 
         let frame = Incoming {

@@ -423,7 +423,15 @@ fn fit(app: &App, width: usize, theme: &Theme) -> String {
         .iter()
         .filter(|step| ptt && step.contains("f2 talk"))
         .map(|step| step.replacen("f2 talk", "f2 talk · f4 ptt", 1));
-    for step in with_ptt.chain(full.iter().map(|step| step.to_string())) {
+    // Offered to the host alone, on every rung that has room for it.
+    let with_remove = full
+        .iter()
+        .filter(|step| app.hosting && step.contains("ctrl+k silence"))
+        .map(|step| step.replacen("ctrl+k silence", "ctrl+k silence · ctrl+x remove", 1));
+    for step in with_ptt
+        .chain(with_remove)
+        .chain(full.iter().map(|step| step.to_string()))
+    {
         let step = theme.plainly(&theme.keys(&step));
         if step.chars().count() <= width {
             return step;
@@ -684,6 +692,23 @@ mod tests {
 
         for width in [70, 55, 40, 20, 4] {
             assert!(fit(&app, width, &theme).chars().count() <= width);
+        }
+    }
+
+    #[test]
+    fn only_the_host_is_offered_the_key_that_removes_someone() {
+        let mut app = room();
+        app.selected_peer = Some(PeerId([2; 32]));
+        let theme = Theme::from_env();
+        let remove = theme.keys("ctrl+x");
+        assert!(!fit(&app, 100, &theme).contains(&remove));
+
+        app.hosting = true;
+        assert!(fit(&app, 100, &theme).contains(&remove));
+        for width in [80, 60, 50, 40] {
+            let line = fit(&app, width, &theme);
+            assert!(line.contains(&theme.keys("f2")), "at {width}: {line}");
+            assert!(line.chars().count() <= width);
         }
     }
 

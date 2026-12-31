@@ -852,3 +852,143 @@ async fn afk_status_is_visible_to_everyone() -> Result<()> {
 
     Ok(())
 }
+
+/// Whatever ended the session, as the person sitting at it would read it.
+async fn wait_for_the_end(session: &mut Session) -> Result<String> {
+    tokio::time::timeout(PATIENCE, async {
+        while let Some(event) = session.events.recv().await {
+            if let Event::Disconnected(reason) = event {
+                return Ok(reason);
+            }
+        }
+        bail!("the event channel closed without a reason")
+    })
+    .await?
+}
+
+/// The host can put someone out: they are told why, everyone else sees them go, and
+/// the same identity can come back, since a removal is not a ban.
+#[tokio::test]
+async fn the_host_can_remove_someone() -> Result<()> {
+    let host_ep = bind_offline().await?;
+    let host_addr = host_ep.addr();
+    let key = key_for(&host_addr, "");
+    let mut host =
+        Coordinator::spawn(host_ep, test_room(), admits(&host_addr, ""), "alice", None).await?;
+    assert!(host.hosting);
+
+    let identity = iroh::SecretKey::from_bytes(&[7; 32]);
+    let bob_ep = bind_offline_as(identity.clone()).await?;
+    let mut bob = Client::connect(bob_ep, host_addr.clone(), &key, "bob", None).await?;
+    assert!(!bob.hosting);
+    let carol_ep = bind_offline().await?;
+    let mut carol = Client::connect(carol_ep, host_addr.clone(), &key, "carol", None).await?;
+    wait_for_roster(&mut host, 3).await?;
+    wait_for_roster(&mut carol, 3).await?;
+
+    host.commands.send(Command::Remove(bob.me)).await?;
+
+    let reason = wait_for_the_end(&mut bob).await?;
+    assert!(reason.contains("removed you"), "{reason}");
+    wait_for(&mut carol, "the removal notice", |event| {
+        matches!(event, Event::Notice(text) if text == "bob was removed by the host").then_some(())
+    })
+    .await?;
+    for session in [&mut host, &mut carol] {
+        let roster = wait_for_roster(session, 2).await?;
+        assert!(roster.iter().all(|peer| peer.name != "bob"));
+    }
+
+    let bob_ep = bind_offline_as(identity).await?;
+    let mut bob = Client::connect(bob_ep, host_addr, &key, "bob", None).await?;
+    wait_for_roster(&mut host, 3).await?;
+    // The old session's ending must not take the new one off the roster.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    bob.commands
+        .send(Command::Chat {
+            channel: ChannelId(0),
+            text: "back".into(),
+        })
+        .await?;
+    wait_for_chat(&mut host, "back").await?;
+    wait_for_chat(&mut bob, "back").await?;
+    Ok(())
+}
+
+/// Connecting twice under one identity must not leave a session behind that is off the
+/// roster, still reading the chat, and out of the host's reach.
+#[tokio::test]
+async fn an_identity_has_one_session_and_none_once_it_is_off_the_roster() -> Result<()> {
+    let host_ep = bind_offline().await?;
+    let host_addr = host_ep.addr();
+    let key = key_for(&host_addr, "");
+    let mut host =
+        Coordinator::spawn(host_ep, test_room(), admits(&host_addr, ""), "alice", None).await?;
+
+    let identity = iroh::SecretKey::from_bytes(&[7; 32]);
+    let first_ep = bind_offline_as(identity.clone()).await?;
+    let mut first = Client::connect(first_ep, host_addr.clone(), &key, "bob", None).await?;
+    wait_for_roster(&mut host, 2).await?;
+
+    // Getting the passphrase wrong is not joining, and must not cost the first its place.
+    let wrong_ep = bind_offline_as(identity.clone()).await?;
+    let wrong = key_for(&host_addr, "wrong");
+    assert!(
+        Client::connect(wrong_ep, host_addr.clone(), &wrong, "bob", None)
+            .await
+            .is_err()
+    );
+    first.commands.send(Command::SetMuted(true)).await?;
+    wait_for(&mut host, "bob muted", |event| match event {
+        Event::Roster(peers) => peers
+            .iter()
+            .any(|p| p.name == "bob" && p.muted)
+            .then_some(()),
+        _ => None,
+    })
+    .await?;
+
+    let second_ep = bind_offline_as(identity).await?;
+    let mut second = Client::connect(second_ep, host_addr, &key, "bob", None).await?;
+    let reason = wait_for_the_end(&mut first).await?;
+    assert!(reason.contains("joined this room again"), "{reason}");
+
+    // The first one ending leaves the second alone, and still removable.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    host.commands.send(Command::Remove(second.me)).await?;
+    let reason = wait_for_the_end(&mut second).await?;
+    assert!(reason.contains("removed you"), "{reason}");
+    Ok(())
+}
+
+/// Asking is all a guest can do, and it goes no further than their own screen.
+#[tokio::test]
+async fn a_guest_cannot_remove_anyone() -> Result<()> {
+    let host_ep = bind_offline().await?;
+    let host_addr = host_ep.addr();
+    let host =
+        Coordinator::spawn(host_ep, test_room(), admits(&host_addr, ""), "alice", None).await?;
+    let guest_ep = bind_offline().await?;
+    let mut guest = Client::connect(
+        guest_ep,
+        host_addr.clone(),
+        &key_for(&host_addr, ""),
+        "bob",
+        None,
+    )
+    .await?;
+
+    guest.commands.send(Command::Remove(host.me)).await?;
+    wait_for(&mut guest, "the refusal", |event| {
+        matches!(event, Event::Notice(text) if text.contains("only the host")).then_some(())
+    })
+    .await?;
+    guest
+        .commands
+        .send(Command::Chat {
+            channel: ChannelId(0),
+            text: "still here".into(),
+        })
+        .await?;
+    wait_for_chat(&mut guest, "still here").await
+}

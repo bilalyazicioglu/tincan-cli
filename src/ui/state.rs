@@ -167,6 +167,10 @@ pub struct App {
     /// row number so that someone leaving cannot silently move the cursor onto
     /// somebody else.
     pub selected_peer: Option<PeerId>,
+    /// Whether the room is ours, and so whether we can put people out of it.
+    pub hosting: bool,
+    /// Who the next Ctrl+X removes. The first press asks, any other key takes it back.
+    pub removing: Option<PeerId>,
     /// How loud each person is played back, where a missing entry means untouched.
     /// Local and for this session only: peer identities are regenerated on every run,
     /// so there is nothing stable to write these against.
@@ -265,6 +269,8 @@ impl App {
             speaking: HashSet::new(),
             peer_levels: HashMap::new(),
             selected_peer: None,
+            hosting: false,
+            removing: None,
             peer_gains: HashMap::new(),
             before_silence: HashMap::new(),
             input_gate: crate::config::DEFAULT_GATE,

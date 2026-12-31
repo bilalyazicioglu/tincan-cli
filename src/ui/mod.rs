@@ -190,6 +190,7 @@ pub async fn run(mut session: Session, voice: Option<VoiceControl>, ptt_mode: bo
     let theme = Theme::from_env();
     let config = Config::load();
     let mut app = App::new(session.me, session.invite_code.clone());
+    app.hosting = session.hosting;
     app.passphrase = session.passphrase.clone();
     app.history_limit = config.history_limit();
     app.voice_available = voice.is_some();
@@ -538,6 +539,8 @@ async fn dispatch_click(
             }
         }
         action => {
+            // Like any other key, a click elsewhere takes a pending removal back.
+            app.removing = None;
             select_by_click(app, action);
             Ok(false)
         }
@@ -695,6 +698,7 @@ async fn handle_key(
     voice: Option<&VoiceControl>,
 ) -> Result<bool> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let removing = app.removing.take();
 
     // Global Quit
     if ctrl && key.code == KeyCode::Char('c') {
@@ -930,6 +934,28 @@ async fn handle_key(
         return Ok(false);
     }
 
+    // Removing one person, host only. It takes a second press: the key sits next to
+    // others that are pressed without looking, and this one cannot be undone from here.
+    if ctrl
+        && matches!(key.code, KeyCode::Char('x') | KeyCode::Char('X'))
+        && let Some(peer) = app.selected_peer
+    {
+        if !app.hosting {
+            app.notice("only the host can remove someone".into());
+        } else if removing == Some(peer) {
+            let _ = commands.send(Command::Remove(peer)).await;
+        } else {
+            app.removing = Some(peer);
+            app.scroll_to_bottom();
+            let key = Theme::from_env().keys("ctrl+x");
+            app.notice(format!(
+                "remove {} from the room? {key} again to confirm, any other key to cancel",
+                app.name_of(peer)
+            ));
+        }
+        return Ok(false);
+    }
+
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
 
@@ -1009,7 +1035,10 @@ async fn handle_key(
                 if trimmed == "/help" {
                     app.notice("commands: /afk (toggle away) · /clear (clear chat) · /help".into());
                     app.notice("shortcuts: F1/Ctrl+Y invite · F2/Ctrl+G talk · F3/Ctrl+T mute · F4/Ctrl+P push-to-talk · F5/Ctrl+E deafen · F6/Ctrl+O audio".into());
-                    app.notice("roster: ↑↓ select person · ←→ volume · Ctrl+K silence".into());
+                    let remove = if app.hosting { " · Ctrl+X remove" } else { "" };
+                    app.notice(format!(
+                        "roster: ↑↓ select person · ←→ volume · Ctrl+K silence{remove}"
+                    ));
                     return Ok(false);
                 }
                 if trimmed == "/clear" {
@@ -2098,6 +2127,77 @@ mod tests {
 
         assert_eq!(cmd_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
         assert!(app.lines.len() >= prev_lines + 2);
+    }
+
+    /// A room with someone in it to remove, and their name picked out of the roster.
+    fn app_with_bob_selected(hosting: bool) -> App {
+        let mut app = test_chat_app(0);
+        app.hosting = hosting;
+        let peers = [(1, "alice"), (2, "bob")]
+            .map(|(id, name)| crate::proto::PeerInfo {
+                id: PeerId([id; 32]),
+                name: name.into(),
+                channel: None,
+                muted: false,
+                deafened: false,
+                afk: false,
+            })
+            .to_vec();
+        app.apply(Event::Roster(peers));
+        app.selected_peer = Some(PeerId([2; 32]));
+        app
+    }
+
+    const CTRL_X: KeyEvent = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+
+    #[tokio::test]
+    async fn removing_someone_takes_a_second_press() {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let mut app = app_with_bob_selected(true);
+
+        handle_key(&mut app, CTRL_X, &cmd_tx, None).await.unwrap();
+        assert!(cmd_rx.try_recv().is_err(), "the first press only asks");
+        assert!(
+            matches!(app.lines.last(), Some(crate::ui::state::Line::Notice { text, .. }) if text.contains("bob")),
+            "and says who it is about"
+        );
+
+        handle_key(&mut app, CTRL_X, &cmd_tx, None).await.unwrap();
+        assert_eq!(cmd_rx.try_recv(), Ok(Command::Remove(PeerId([2; 32]))));
+    }
+
+    #[tokio::test]
+    async fn any_other_key_takes_a_removal_back() {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let mut app = app_with_bob_selected(true);
+
+        let letter = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        for key in [CTRL_X, letter, CTRL_X] {
+            handle_key(&mut app, key, &cmd_tx, None).await.unwrap();
+        }
+        assert!(cmd_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn clicking_a_person_takes_a_removal_back() {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let mut app = app_with_bob_selected(true);
+
+        handle_key(&mut app, CTRL_X, &cmd_tx, None).await.unwrap();
+        let bob = view::ClickAction::Peer(PeerId([2; 32]));
+        dispatch_click(&mut app, bob, &cmd_tx, None).await.unwrap();
+        handle_key(&mut app, CTRL_X, &cmd_tx, None).await.unwrap();
+        assert!(cmd_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_guest_cannot_ask_for_a_removal() {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let mut app = app_with_bob_selected(false);
+        for _ in 0..2 {
+            handle_key(&mut app, CTRL_X, &cmd_tx, None).await.unwrap();
+        }
+        assert!(cmd_rx.try_recv().is_err());
     }
 
     #[tokio::test]
