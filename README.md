@@ -592,7 +592,9 @@ decisions and are not used in the product.
 - **A room opened by name belongs to whoever knows the passphrase.** Its key no longer
   identifies a machine, which has three consequences:
   1. *Impersonation from inside.* Anyone with the passphrase can open a rival room under
-     the same name and greet the people who join it.
+     the same name and greet the people who join it. With a modified client they can also
+     pose as the host to the others in a voice channel and listen in, without showing up
+     in the roster.
   2. *Silent takeover.* Address records are signed by the room's key, so someone with the
      passphrase can publish their own addresses under it while the real host is running.
      The freshest record wins, and the host never notices.
