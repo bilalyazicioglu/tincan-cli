@@ -31,14 +31,14 @@ Peers still have to find each other and get through their routers, and for that 
 
 4. **[Wire Protocol Specification](wiki/4-Protocol-Specification.md)**
    - Binary Wire Formats (`src/proto.rs`)
-   - Control Plane Messages (`ClientMessage`, `ServerMessage`)
+   - Control Plane Messages (`ToCoordinator`, `ToPeer`)
    - Voice Datagram Packet Header & Payload Layout
    - Postcard Binary Serialization Standard
 
 5. **[Developer & Contribution Guide](wiki/5-Developer-and-Contribution-Guide.md)**
    - Development Setup & Dependencies (Opus, ALSA/CoreAudio)
    - Codebase Directory & Module Map
-   - Running the Non-Networked Integration Test Suite (94 Tests)
+   - Running the Non-Networked Integration Test Suite
    - Debug Logging & Inspection
 
 6. **[Platform & OS Compatibility](wiki/6-Platform-and-OS-Compatibility.md)**

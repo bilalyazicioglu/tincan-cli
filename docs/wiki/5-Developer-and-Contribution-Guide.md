@@ -43,7 +43,7 @@ cargo run -- join <code-string> --name bob
 
 ## 5.3 Non-Networked Integration Test Suite
 
-Tincan includes a 94-test suite validating room state, password auth, jitter buffer, and audio mesh without touching external internet connections.
+Tincan includes a test suite validating room state, password auth, jitter buffer, and audio mesh without touching external internet connections.
 
 ```bash
 # Run unit & integration tests
