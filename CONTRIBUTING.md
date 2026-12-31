@@ -59,6 +59,14 @@ or a broken link.
 - Format code with `cargo fmt`.
 - Write clear commit messages. Do NOT include AI co-author tags or automated bot signatures.
 
+### 4. Using AI
+AI tools are fine for writing code. A few things we ask:
+- Read, understand and test the code yourself before you open a PR. You should be able to
+  answer questions about it.
+- Write issues, PR descriptions and comments in your own words. Short is fine, and so is
+  imperfect English.
+- If AI wrote a good part of the code, say so in the PR.
+
 ---
 
 ## Coding Guidelines
