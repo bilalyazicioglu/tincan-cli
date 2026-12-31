@@ -181,6 +181,8 @@ case ":$PATH:" in
     *)
         printf '\n'
         warn "$INSTALL_DIR is not on your PATH. Add this to your shell profile:"
+        # Print $PATH literally so the user's shell expands it when the profile loads.
+        # shellcheck disable=SC2016
         printf '\n      export PATH="%s:$PATH"\n' "$INSTALL_DIR"
         ;;
 esac
