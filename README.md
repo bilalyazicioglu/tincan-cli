@@ -328,6 +328,7 @@ tincan completions fish > ~/.config/fish/completions/tincan.fish # fish
 | `↑` / `↓`                  | Pick someone out of the roster                |
 | `←` / `→`                  | Turn that person down or up                   |
 | `Ctrl+K`                   | Silence selected person (or Vim scroll up)    |
+| `Ctrl+X` twice             | Remove selected person from the room (host only) |
 | `Ctrl+J` / `Ctrl+K`        | Vim scroll down / up (also `Alt+J` / `Alt+K`) |
 | `PageUp` / `PageDn`        | Scroll chat history up or down (15 lines)     |
 | `Shift+↑` / `↓`            | Scroll chat history smoothly (also `Ctrl+↑/↓`)|
@@ -601,6 +602,9 @@ decisions and are not used in the product.
 
   (1) and (2) are insider attacks, tolerable for a room of friends. If they are not for
   yours, open the room without a name and share the invite code.
+- **Removing someone does not ban them.** The host can put a person out of the room, but
+  whoever still has the invite and passphrase can come back in. If the passphrase
+  reached someone it should not have, open a new room with a new one.
 - **A wrong room name or passphrase looks like a closed room.** It derives a different
   address, where nobody is listening, so tincan cannot tell you which of the two was
   wrong.

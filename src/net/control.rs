@@ -14,6 +14,7 @@
 //!     │◀── SwitchChannel / Chat / Leave ───│
 //! ```
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio::sync::{Mutex, broadcast, mpsc, watch};
 use tracing::{debug, warn};
 
 use super::endpoint::to_peer_id;
@@ -30,7 +31,7 @@ use super::voice::VoiceMesh;
 use super::{Command, Event, Session, now};
 use crate::auth::{self, Admission, Key};
 use crate::invite;
-use crate::proto::{self, MAX_MESSAGE_BYTES, PeerId, ToCoordinator, ToPeer};
+use crate::proto::{self, MAX_MESSAGE_BYTES, PeerId, RoomSnapshot, ToCoordinator, ToPeer};
 use crate::room::Room;
 
 /// Depth of the broadcast channel. A slow client that falls this far behind is
@@ -40,6 +41,13 @@ const BROADCAST_DEPTH: usize = 512;
 const EVENT_DEPTH: usize = 256;
 /// How long `join --retry` waits between attempts to reach the room.
 const RETRY_PAUSE: Duration = Duration::from_secs(2);
+/// How long a peer whose session was ended has to take delivery of the reason before its connection is
+/// closed regardless. A little over what `reject` allows itself.
+const ENDING_GRACE: Duration = Duration::from_secs(6);
+/// What someone the host put out of the room is told.
+const REMOVED: &str = "the host removed you from the room";
+/// What a session is told when the same identity joins again.
+const REPLACED: &str = "you joined this room again from somewhere else";
 /// What a join that never reached the room says.
 const UNREACHABLE: &str =
     "could not reach the room — the code, room name or passphrase may be wrong, or the room closed";
@@ -75,8 +83,17 @@ async fn read_msg<T: DeserializeOwned>(stream: &mut RecvStream) -> Result<T> {
 
 // ── Coordinator ────────────────────────────────────────────────────────────────
 
+/// Set to the reason once the coordinator ends a session.
+type EndSignal = watch::Receiver<Option<&'static str>>;
+
 pub(crate) struct Shared {
+    /// The host's own identity, which nobody else may join under.
+    host: PeerId,
     room: Mutex<Room>,
+    /// The one live session behind each guest on the roster. Only touched with the room
+    /// locked, so the two cannot disagree: whoever is off the roster has no session left
+    /// to go on listening with.
+    sessions: std::sync::Mutex<HashMap<PeerId, watch::Sender<Option<&'static str>>>>,
     /// The broadcast that reaches every connected peer **and** the host's own
     /// interface.
     broadcast: broadcast::Sender<ToPeer>,
@@ -124,18 +141,67 @@ impl Shared {
                 });
             }
 
-            ToCoordinator::Leave => {
-                if let Some(peer) = room.leave(&from) {
-                    let _ = self.broadcast.send(ToPeer::Notice {
-                        text: format!("{} left the room", peer.name),
-                    });
-                    let _ = self.broadcast.send(ToPeer::Roster {
-                        peers: room.roster(),
-                    });
-                }
-            }
+            // Leaving is the session coming to its end, which `depart` sees to.
+            ToCoordinator::Leave => {}
         }
         Ok(())
+    }
+
+    /// Puts someone out of the room. There is no wire message that leads here, so only
+    /// the host's own interface can ask for it.
+    async fn remove(&self, target: PeerId) -> Result<()> {
+        let mut room = self.room.lock().await;
+        let peer = room.leave(&target).context("they have already left")?;
+        // Before the broadcasts, so the peer's writer sees it first.
+        self.swap_session(target, None, REMOVED);
+        self.announce_departure(&room, format!("{} was removed by the host", peer.name));
+        Ok(())
+    }
+
+    /// Takes a peer whose connection is over off the roster, unless the coordinator
+    /// ended that session itself: the entry is gone by then, or belongs to a newer one.
+    async fn depart(&self, peer: PeerId, ended: &EndSignal) {
+        let mut room = self.room.lock().await;
+        if ended.borrow().is_some() {
+            return;
+        }
+        self.sessions().remove(&peer);
+        if let Some(info) = room.leave(&peer) {
+            self.announce_departure(&room, format!("{} left the room", info.name));
+        }
+    }
+
+    fn announce_departure(&self, room: &Room, text: String) {
+        let _ = self.broadcast.send(ToPeer::Notice { text });
+        let _ = self.broadcast.send(ToPeer::Roster {
+            peers: room.roster(),
+        });
+    }
+
+    /// Puts `next` behind an identity and ends whatever session was there before.
+    /// Call it with the room locked.
+    fn swap_session(
+        &self,
+        peer: PeerId,
+        next: Option<watch::Sender<Option<&'static str>>>,
+        reason: &'static str,
+    ) {
+        let mut sessions = self.sessions();
+        let previous = match next {
+            Some(next) => sessions.insert(peer, next),
+            None => sessions.remove(&peer),
+        };
+        if let Some(previous) = previous {
+            previous.send_replace(Some(reason));
+        }
+    }
+
+    fn sessions(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<PeerId, watch::Sender<Option<&'static str>>>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -159,7 +225,9 @@ impl Coordinator {
 
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_DEPTH);
         let shared = Arc::new(Shared {
+            host: me,
             room: Mutex::new(room),
+            sessions: Default::default(),
             broadcast: broadcast_tx,
             admission,
         });
@@ -183,6 +251,7 @@ impl Coordinator {
 
         Ok(Session {
             me,
+            hosting: true,
             invite_code,
             passphrase: None,
             commands: command_tx,
@@ -214,7 +283,17 @@ async fn host_commands(
                 .await;
             break;
         }
-        if let Err(err) = shared.apply(me, into_wire(command)).await {
+        let done = match command {
+            Command::Remove(target) if target == me => {
+                Err(anyhow::anyhow!("you cannot remove yourself"))
+            }
+            Command::Remove(target) => shared.remove(target).await,
+            command => match into_wire(command) {
+                Some(message) => shared.apply(me, message).await,
+                None => Ok(()),
+            },
+        };
+        if let Err(err) = done {
             // The host's own error is not broadcast; it lands on their screen only.
             let _ = events
                 .send(Event::Notice(format!("that did not work: {err}")))
@@ -279,11 +358,9 @@ pub(crate) async fn accept_loop(
                 return;
             }
             let peer = to_peer_id(conn.remote_id());
-            if let Err(err) = serve_peer(shared.clone(), conn, peer).await {
+            if let Err(err) = serve_peer(shared, conn, peer).await {
                 debug!("{} ile oturum bitti: {err:#}", peer.short());
             }
-            // However the connection ends (gracefully or not), the roster is cleaned.
-            let _ = shared.apply(peer, ToCoordinator::Leave).await;
         });
     }
 }
@@ -316,6 +393,16 @@ async fn reject(mut send: SendStream, reason: &str) -> Result<()> {
     Ok(())
 }
 
+/// Resolves with the reason once the coordinator has ended this session.
+async fn ended(signal: &mut EndSignal) -> &'static str {
+    let reason = signal.wait_for(Option::is_some).await.ok().and_then(|r| *r);
+    match reason {
+        Some(reason) => reason,
+        None => std::future::pending().await,
+    }
+}
+
+/// Shakes hands with an incoming connection and, if it is let in, serves it to its end.
 async fn serve_peer(shared: Arc<Shared>, conn: Connection, peer: PeerId) -> Result<()> {
     let (mut send, mut recv) = conn
         .open_bi()
@@ -334,11 +421,19 @@ async fn serve_peer(shared: Arc<Shared>, conn: Connection, peer: PeerId) -> Resu
         warn!("{} tried with the wrong password", peer.short());
         return reject(send, "wrong room password").await;
     }
+    // A named room's key comes from its passphrase, so a guest could hold it too.
+    if peer == shared.host {
+        return reject(send, "this is the room's own identity").await;
+    }
 
-    let (display_name, snapshot) = {
+    let (display_name, snapshot, signal) = {
         let mut room = shared.room.lock().await;
         match room.join(peer, &name) {
-            Ok(display_name) => (display_name, room.snapshot()),
+            Ok(display_name) => {
+                let (end, signal) = watch::channel(None);
+                shared.swap_session(peer, Some(end), REPLACED);
+                (display_name, room.snapshot(), signal)
+            }
             Err(err) => {
                 let reason = err.to_string();
                 drop(room);
@@ -347,6 +442,31 @@ async fn serve_peer(shared: Arc<Shared>, conn: Connection, peer: PeerId) -> Resu
         }
     };
 
+    let result = attend(
+        &shared,
+        &conn,
+        peer,
+        (send, recv),
+        &display_name,
+        snapshot,
+        signal.clone(),
+    )
+    .await;
+    // However the connection ends (gracefully or not), the roster is cleaned.
+    shared.depart(peer, &signal).await;
+    result
+}
+
+/// Serves someone who is on the roster until they leave or are made to.
+async fn attend(
+    shared: &Arc<Shared>,
+    conn: &Connection,
+    peer: PeerId,
+    (mut send, mut recv): (SendStream, RecvStream),
+    display_name: &str,
+    snapshot: RoomSnapshot,
+    mut signal: EndSignal,
+) -> Result<()> {
     write_msg(
         &mut send,
         &ToPeer::Welcome {
@@ -368,9 +488,19 @@ async fn serve_peer(shared: Arc<Shared>, conn: Connection, peer: PeerId) -> Resu
     }
 
     // The write side that carries the broadcast to this peer.
-    let writer = tokio::spawn(async move {
+    let mut writer_signal = signal.clone();
+    let mut writer = tokio::spawn(async move {
         loop {
-            match updates.recv().await {
+            // Checked between messages only, so the reason never lands inside one.
+            let update = tokio::select! {
+                biased;
+                reason = ended(&mut writer_signal) => {
+                    let _ = reject(send, reason).await;
+                    return;
+                }
+                update = updates.recv() => update,
+            };
+            match update {
                 Ok(message) => {
                     if write_msg(&mut send, &message).await.is_err() {
                         return;
@@ -393,19 +523,27 @@ async fn serve_peer(shared: Arc<Shared>, conn: Connection, peer: PeerId) -> Resu
     });
 
     // The read side: handle commands until the peer goes away.
-    let result = async {
+    let commands = async {
         loop {
             let message: ToCoordinator = read_msg(&mut recv).await?;
-            let leaving = matches!(message, ToCoordinator::Leave);
+            if matches!(message, ToCoordinator::Leave) {
+                return Ok(());
+            }
             if let Err(err) = shared.apply(peer, message).await {
                 debug!("{} komutu reddedildi: {err:#}", peer.short());
             }
-            if leaving {
-                return Ok(());
-            }
         }
-    }
-    .await;
+    };
+    let result = tokio::select! {
+        biased;
+        _ = ended(&mut signal) => {
+            // A client that will not read its reason does not get to stay for it.
+            let _ = tokio::time::timeout(ENDING_GRACE, &mut writer).await;
+            conn.close(0u32.into(), b"ended");
+            Ok(())
+        }
+        result = commands => result,
+    };
 
     writer.abort();
     result
@@ -516,6 +654,7 @@ impl Client {
 
         Ok(Session {
             me,
+            hosting: false,
             invite_code: invite::encode(&coordinator.0),
             passphrase: None,
             commands: command_tx,
@@ -528,10 +667,11 @@ async fn client_reader(mut recv: RecvStream, events: mpsc::Sender<Event>, endpoi
     loop {
         match read_msg::<ToPeer>(&mut recv).await {
             Ok(message) => {
-                if let Some(event) = wire_to_event(message)
-                    && events.send(event).await.is_err()
-                {
-                    break;
+                if let Some(event) = wire_to_event(message) {
+                    let over = matches!(event, Event::Disconnected(_));
+                    if events.send(event).await.is_err() || over {
+                        break;
+                    }
                 }
             }
             Err(_) => {
@@ -558,7 +698,12 @@ async fn client_writer(
 ) {
     while let Some(command) = commands.recv().await {
         let quitting = matches!(command, Command::Quit);
-        let wire = into_wire(command);
+        let Some(wire) = into_wire(command) else {
+            let _ = events
+                .send(Event::Notice("only the host can remove someone".into()))
+                .await;
+            continue;
+        };
         if write_msg(&mut send, &wire).await.is_err() {
             let _ = events
                 .send(Event::Disconnected("cannot reach the coordinator".into()))
@@ -579,15 +724,17 @@ async fn client_writer(
 
 // ── Conversions ────────────────────────────────────────────────────────────────
 
-fn into_wire(command: Command) -> ToCoordinator {
-    match command {
+/// `None` for what only the host can do: there is no message to ask for it with.
+fn into_wire(command: Command) -> Option<ToCoordinator> {
+    Some(match command {
         Command::SwitchChannel(channel) => ToCoordinator::SwitchChannel { channel },
         Command::Chat { channel, text } => ToCoordinator::Chat { channel, text },
         Command::SetMuted(muted) => ToCoordinator::SetMuted { muted },
         Command::SetDeafened(deafened) => ToCoordinator::SetDeafened { deafened },
         Command::SetAfk(afk) => ToCoordinator::SetAfk { afk },
         Command::Quit => ToCoordinator::Leave,
-    }
+        Command::Remove(_) => return None,
+    })
 }
 
 fn wire_to_event(message: ToPeer) -> Option<Event> {
