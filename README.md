@@ -328,6 +328,7 @@ tincan completions fish > ~/.config/fish/completions/tincan.fish # fish
 | `↑` / `↓`                  | Pick someone out of the roster                |
 | `←` / `→`                  | Turn that person down or up                   |
 | `Ctrl+K`                   | Silence selected person (or Vim scroll up)    |
+| `Ctrl+X` twice             | Remove selected person from the room (host only) |
 | `Ctrl+J` / `Ctrl+K`        | Vim scroll down / up (also `Alt+J` / `Alt+K`) |
 | `PageUp` / `PageDn`        | Scroll chat history up or down (15 lines)     |
 | `Shift+↑` / `↓`            | Scroll chat history smoothly (also `Ctrl+↑/↓`)|
@@ -591,7 +592,9 @@ decisions and are not used in the product.
 - **A room opened by name belongs to whoever knows the passphrase.** Its key no longer
   identifies a machine, which has three consequences:
   1. *Impersonation from inside.* Anyone with the passphrase can open a rival room under
-     the same name and greet the people who join it.
+     the same name and greet the people who join it. With a modified client they can also
+     pose as the host to the others in a voice channel and listen in, without showing up
+     in the roster.
   2. *Silent takeover.* Address records are signed by the room's key, so someone with the
      passphrase can publish their own addresses under it while the real host is running.
      The freshest record wins, and the host never notices.
@@ -601,6 +604,9 @@ decisions and are not used in the product.
 
   (1) and (2) are insider attacks, tolerable for a room of friends. If they are not for
   yours, open the room without a name and share the invite code.
+- **Removing someone does not ban them.** The host can put a person out of the room, but
+  whoever still has the invite and passphrase can come back in. If the passphrase
+  reached someone it should not have, open a new room with a new one.
 - **A wrong room name or passphrase looks like a closed room.** It derives a different
   address, where nobody is listening, so tincan cannot tell you which of the two was
   wrong.

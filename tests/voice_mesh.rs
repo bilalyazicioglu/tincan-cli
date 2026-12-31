@@ -12,7 +12,7 @@ use iroh::address_lookup::MemoryLookup;
 use tincan::audio::Incoming;
 use tincan::net::endpoint::{bind_offline_with_lookup, to_peer_id};
 use tincan::net::voice::{VoiceMesh, spawn_accept};
-use tincan::proto::{ChannelId, PeerId};
+use tincan::proto::{ChannelId, PeerId, VOICE_ALPN, VoiceHeader};
 use tokio::sync::mpsc;
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -282,5 +282,33 @@ async fn three_peers_form_a_full_mesh() -> Result<()> {
         }
     }
     assert!(heard, "audio between joiners must flow directly");
+    Ok(())
+}
+
+/// Knowing someone's identity is enough to dial them. It must not be enough to listen
+/// in, or be heard: that is for whoever the roster puts in the channel.
+#[tokio::test]
+async fn a_peer_off_the_roster_neither_hears_nor_is_heard() -> Result<()> {
+    let mut a = node().await?;
+    let stranger = node().await?;
+    introduce(&a, &stranger);
+    let channel = ChannelId(0);
+    a.mesh.set_membership(Some(channel), vec![]).await;
+
+    let conn = stranger
+        .endpoint
+        .connect(a.endpoint.addr(), VOICE_ALPN)
+        .await?;
+    let mut datagram = vec![0u8; VoiceHeader::SIZE];
+    VoiceHeader { seq: 0, channel }.write_into(&mut datagram);
+    datagram.extend_from_slice(b"intruder");
+    for _ in 0..10 {
+        conn.send_datagram(datagram.clone().into())?;
+        a.microphone.send(b"private".to_vec()).await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(a.received.try_recv().is_err(), "a stranger was played");
+    let heard = tokio::time::timeout(Duration::from_millis(300), conn.read_datagram()).await;
+    assert!(heard.is_err(), "a stranger was sent our voice: {heard:?}");
     Ok(())
 }

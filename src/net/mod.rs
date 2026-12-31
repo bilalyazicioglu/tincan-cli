@@ -23,6 +23,8 @@ pub enum Command {
     SetMuted(bool),
     SetDeafened(bool),
     SetAfk(bool),
+    /// Puts someone out of the room. Only the host can.
+    Remove(PeerId),
     Quit,
 }
 
@@ -44,6 +46,8 @@ pub enum Event {
 /// Where the interface holds on to the control plane.
 pub struct Session {
     pub me: PeerId,
+    /// Whether this is the room's own host.
+    pub hosting: bool,
     /// The invite code — our own when hosting, the room we joined otherwise.
     pub invite_code: String,
     /// The passphrase that goes with the invite, when it takes one; F1 brings it back.
