@@ -46,7 +46,7 @@ The room state is managed by the `Room` struct (`src/room.rs`).
    - Host sends password challenge nonce (`Argon2id`).
    - Client sends proof.
    - Host validates proof, assigns a unique `PeerId`, and returns a `Welcome` snapshot containing channels, roster, and chat history.
-3. **Roster Convergence**: When a peer switches channels, mutes, or deafens, a `RosterUpdate` notice is broadcast to all participants.
+3. **Roster Convergence**: When a peer switches channels, mutes, deafens, or changes AFK state, the coordinator broadcasts a `Roster` message containing the full peer list.
 
 ---
 
