@@ -1065,6 +1065,22 @@ async fn handle_key(
             }
         }
 
+        // Bash\readline-style, the separator whitespace stays
+        KeyCode::Char('w') if ctrl => {
+            app.edited();
+            while app.input.ends_with(char::is_whitespace) {
+                let _ = app.input.pop();
+            }
+            while app.input.ends_with(|c: char| !c.is_whitespace()) {
+                let _ = app.input.pop();
+            }
+        }
+
+        KeyCode::Char('u') if ctrl => {
+            app.edited();
+            app.input.clear();
+        }
+
         KeyCode::Char(c) if !ctrl => {
             app.edited();
             app.input.push(c);
