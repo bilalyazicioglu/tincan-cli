@@ -1046,6 +1046,14 @@ async fn handle_key(
                     app.notice("chat cleared".into());
                     return Ok(false);
                 }
+                if let Some(first) = trimmed.split_whitespace().next()
+                    && let Some(word) = first.strip_prefix('/')
+                    && !word.is_empty()
+                    && word.chars().all(char::is_alphabetic)
+                {
+                    app.notice(format!("no such command: {first}, try /help"));
+                    return Ok(false);
+                }
                 let channel = app.viewing;
                 let _ = commands.send(Command::Chat { channel, text }).await;
                 // Locally, now, rather than waiting for the coordinator to echo it
@@ -2127,6 +2135,51 @@ mod tests {
 
         assert_eq!(cmd_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
         assert!(app.lines.len() >= prev_lines + 2);
+    }
+
+    #[tokio::test]
+    async fn unknown_slash_command_posts_local_notice_without_sending() {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let mut app = test_chat_app(20);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+        for (input, expected_cmd) in [("/hlep", "/hlep"), ("/aff", "/aff"), ("/kick bob", "/kick")]
+        {
+            app.input = input.into();
+            handle_key(&mut app, enter, &cmd_tx, None).await.unwrap();
+
+            assert_eq!(cmd_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+            assert!(
+                matches!(
+                    app.lines.last(),
+                    Some(crate::ui::state::Line::Notice { text, .. })
+                        if text.contains(expected_cmd) && text.contains("/help")
+                ),
+                "expected local notice mentioning {expected_cmd} and /help for {input:?}, got {:?}",
+                app.lines.last()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn slash_non_command_messages_still_send_to_room() {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let mut app = test_chat_app(20);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+        for input in ["/usr/bin", "/etc/hosts check this", "/", "/123"] {
+            app.input = input.into();
+            handle_key(&mut app, enter, &cmd_tx, None).await.unwrap();
+
+            assert_eq!(
+                cmd_rx.try_recv(),
+                Ok(Command::Chat {
+                    channel: app.viewing,
+                    text: input.into(),
+                }),
+                "expected {input:?} to be sent as a normal chat message"
+            );
+        }
     }
 
     /// A room with someone in it to remove, and their name picked out of the roster.
