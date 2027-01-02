@@ -1033,3 +1033,36 @@ async fn clicking_unavailable_devices_reports_failure_without_changing_actual_ro
     assert_eq!(app.active_output_name.as_deref(), Some("out00"));
     assert!(app.follow_input && app.follow_output);
 }
+
+#[tokio::test]
+async fn ctrl_w_ctrl_u_edit_message_input() {
+    let (commands, _reciever) = mpsc::channel(16);
+
+    let cases = [
+        ('w', "", ""),
+        ('w', "   ", ""),
+        ('w', "hello", ""),
+        ('w', "hello ", ""),
+        ('w', "hello world", "hello "),
+        ('w', "hello world ", "hello "),
+        ('w', "hello\tworld", "hello\t"),
+        ('u', "unfinished draft", ""),
+        ('u', "", ""),
+    ];
+    for (key, input, expected) in cases {
+        let mut app = room();
+        app.input = input.into();
+
+        let quit = handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL),
+            &commands,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert!(!quit, "Ctrl+{key} should not quit");
+        assert_eq!(app.input.as_str(), expected, "key={key}, input={input:?}");
+    }
+}

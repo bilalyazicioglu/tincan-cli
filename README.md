@@ -340,6 +340,8 @@ tincan completions fish > ~/.config/fish/completions/tincan.fish # fish
 | `Esc`                      | Close the `@` list, let go of the roster, or jump to latest chat |
 | `Enter`                    | Send the message (with the `@` list open, take the name instead) |
 | `Ctrl+C`                   | Quit                                          |
+| `Ctrl+W`                   | Delete the last word                          |
+| `Ctrl+U`                   | Clear the message                             |
 
 Channel and person clicks work in the room's left panel. In a narrow terminal the
 panel gives way to chat; the header keeps your call count and mute/deafen state,
