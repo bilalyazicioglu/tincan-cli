@@ -4,7 +4,7 @@
 //! coordinator's logic is tested here; `net/control.rs` only wires this type to
 //! messages.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use anyhow::{Result, bail, ensure};
 
@@ -32,6 +32,14 @@ impl Room {
             channels.iter().all(|c| !c.is_empty()),
             "a channel name cannot be empty"
         );
+        let mut seen = HashSet::new();
+        for channel in &channels {
+            ensure!(
+                seen.insert(channel.as_str()),
+                "duplicate channel name: {channel}"
+            );
+        }
+        drop(seen);
         Ok(Self {
             name: name.into(),
             channels,
@@ -206,6 +214,7 @@ impl Room {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     fn room() -> Room {
@@ -419,5 +428,46 @@ mod tests {
         assert_eq!(snapshot.peers.len(), 1);
         assert_eq!(snapshot.peers[0].channel, Some(ChannelId(1)));
         assert_eq!(snapshot.recent_chat.len(), 1);
+    }
+
+    #[test]
+    fn reject_duplicate_names_in_channels() {
+        // The set catches duplicates anywhere in the list, not just adjacent ones.
+        let Err(err) = Room::new(
+            "games",
+            vec!["general".into(), "not_general".into(), "general".into()],
+        ) else {
+            panic!("expected duplicate channel to be rejected");
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("duplicate"), "got: {msg}");
+        assert!(msg.contains("general"), "got: {msg}");
+        assert!(
+            !msg.contains("not_general"),
+            "must name the repeated channel, got: {msg}"
+        );
+        assert!(
+            !msg.contains("games"),
+            "error must not name the room, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn channels_with_diff_case_allowed() {
+        let room = Room::new("games", vec!["General".into(), "general".into()]).unwrap();
+        assert_eq!(
+            room.snapshot().channels,
+            vec!["General".to_string(), "general".to_string()],
+        );
+    }
+
+    #[test]
+    fn duplicate_after_trim_is_rejected() {
+        let Err(err) = Room::new("games", vec!["general".into(), " general ".into()]) else {
+            panic!("expected duplicate after trim to be rejected");
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("duplicate"), "got: {msg}");
+        assert!(msg.contains("general"), "got: {msg}");
     }
 }
