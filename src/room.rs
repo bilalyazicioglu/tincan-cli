@@ -34,7 +34,10 @@ impl Room {
         );
         let mut seen = HashSet::new();
         for channel in &channels {
-            ensure!(seen.insert(channel.as_str()), "duplicate channel name: {channel}");
+            ensure!(
+                seen.insert(channel.as_str()),
+                "duplicate channel name: {channel}"
+            );
         }
         drop(seen);
         Ok(Self {
